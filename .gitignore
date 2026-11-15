@@ -1,0 +1,34 @@
+# 构建产物
+bin/
+obj/
+publish/
+publish-compressed/
+.vs/
+*.user
+*.suo
+*.pdb
+*.pdbx
+
+# 本地缓存与临时文件
+*.tmp
+*.bak
+*.bak-*
+~$*
+
+# 第三方样本与工具（绝不入库，避免版权与体积问题）
+*.apk
+*.aab
+*.apks
+*.xapk
+*.dex
+*.odex
+*.vdex
+*.jar
+*.so
+*.dll.config
+tools/
+
+# 截图与本地数据
+*.png
+*.jpg
+!docs/**/*.png
