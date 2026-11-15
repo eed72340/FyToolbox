@@ -2,6 +2,10 @@
 
 Windows 桌面文件管理器 + APK 逆向工坊，单文件分发，.NET 8 WinForms 实现。
 
+## 下载
+
+预编译包（单文件 exe + tools）见 [Releases](https://github.com/eed72340/FyToolbox/releases)。
+
 > **命名与归属声明**：本项目为独立实现，与「MT管理器」（包名 `bin.mt.plus`）及其开发者无任何从属、授权或兼容关系。仓库内不含任何第三方应用的 APK、反编译产物、资源文件或商标素材；功能设计仅参考公开可见的文件管理器通用交互。
 
 ## 功能
