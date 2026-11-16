@@ -4,6 +4,7 @@ obj/
 publish/
 publish-compressed/
 release/
+dist/
 .vs/
 *.user
 *.suo

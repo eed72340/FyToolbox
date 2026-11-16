@@ -93,7 +93,7 @@ public static class SmaliBuild
                 if (ct.IsCancellationRequested) { log("已取消。"); return -1; }
                 string tmp = Path.Combine(tempDir, dexName);
                 log("汇编 " + smaliDir + " → " + dexName + "（API " + api + "）");
-                string cp = ApkToolService.Jar + ";" + HelperJar;
+                string cp = ApkToolService.Jar + Path.PathSeparator + HelperJar;
                 int rc = ApkToolService.RunJavaClassPath(cp,
                     "Smali2Dex \"" + smaliDir + "\" \"" + tmp + "\" " + api, projectDir, log, ct);
                 if (rc != 0 || !File.Exists(tmp))

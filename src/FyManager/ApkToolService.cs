@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -46,28 +47,33 @@ public static class ApkToolService
 
     static string FindJava()
     {
+        bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+        string exe = windows ? "java.exe" : "java";
         var candidates = new List<string>();
         string home = Environment.GetEnvironmentVariable("JAVA_HOME");
-        if (!string.IsNullOrWhiteSpace(home)) candidates.Add(Path.Combine(home, "bin", "java.exe"));
+        if (!string.IsNullOrWhiteSpace(home)) candidates.Add(Path.Combine(home, "bin", exe));
 
         string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (string dir in path.Split(';'))
+        foreach (string dir in path.Split(Path.PathSeparator))
         {
             if (string.IsNullOrWhiteSpace(dir)) continue;
             try
             {
-                string p = Path.Combine(dir.Trim(), "java.exe");
+                string p = Path.Combine(dir.Trim(), exe);
                 if (File.Exists(p)) candidates.Add(p);
             }
             catch { }
         }
 
-        string[] roots =
-        {
-            @"C:\Program Files\Java", @"C:\Program Files\Eclipse Adoptium",
-            @"C:\Program Files\Microsoft", @"C:\Program Files\Amazon Corretto",
-            @"C:\Program Files\Zulu", @"C:\Program Files\BellSoft"
-        };
+        string[] roots = windows
+            ? new[]
+            {
+                @"C:\Program Files\Java", @"C:\Program Files\Eclipse Adoptium",
+                @"C:\Program Files\Microsoft", @"C:\Program Files\Amazon Corretto",
+                @"C:\Program Files\Zulu", @"C:\Program Files\BellSoft"
+            }
+            : new[] { "/usr/lib/jvm", "/usr/local/opt", "/opt/homebrew/opt", "/opt/local" };
+
         foreach (string root in roots)
         {
             if (!Directory.Exists(root)) continue;
@@ -75,7 +81,23 @@ public static class ApkToolService
             {
                 foreach (string dir in Directory.EnumerateDirectories(root))
                 {
-                    string p = Path.Combine(dir, "bin", "java.exe");
+                    string p = Path.Combine(dir, "bin", exe);
+                    if (File.Exists(p)) { candidates.Add(p); continue; }
+                    // macOS 的 JDK 位于 <jdk>/Contents/Home/bin
+                    string mac = Path.Combine(dir, "Contents", "Home", "bin", exe);
+                    if (File.Exists(mac)) candidates.Add(mac);
+                }
+            }
+            catch { }
+        }
+
+        if (!windows && Directory.Exists("/Library/Java/JavaVirtualMachines"))
+        {
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories("/Library/Java/JavaVirtualMachines"))
+                {
+                    string p = Path.Combine(dir, "Contents", "Home", "bin", "java");
                     if (File.Exists(p)) candidates.Add(p);
                 }
             }

@@ -10,6 +10,7 @@
     <RootNamespace>FyManager</RootNamespace>
     <Product>FY 工具箱</Product>
     <AssemblyTitle>FY 工具箱</AssemblyTitle>
+    <Version>1.1.0</Version>
     <Description>Windows 桌面文件管理器与 APK 逆向工坊</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
