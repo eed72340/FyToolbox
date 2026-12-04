@@ -54,8 +54,9 @@ public static class ApkToExe
         File.WriteAllText(src, StubSource, new UTF8Encoding(true));
 
         string stub = Path.Combine(work, "stub.exe");
-        var psi = new ProcessStartInfo(csc, "/nologo /target:exe /out:\"" + stub + "\" \"" + src + "\"")
+        var psi = new ProcessStartInfo(csc)
         {
+            ArgumentList = { "/nologo", "/target:exe", "/out:" + stub, src },
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = work,

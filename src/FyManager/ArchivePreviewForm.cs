@@ -417,18 +417,21 @@ public class ArchivePreviewForm : Form
         if (string.IsNullOrEmpty(fileName)) fileName = "entry.bin";
         string outFile = Path.Combine(fbd.SelectedPath, fileName);
 
-        Cursor = Cursors.WaitCursor;
-        try
+        string src = _path;
+        ArchiveKind kind = _kind;
+        string entry = e.Name;
+        var outcome = ProgressDialog.Run(this, "正在解压条目", (report, token) =>
         {
-            ArchiveUtil.ExtractEntry(_path, _kind, e.Name, outFile);
-            _status.Text = "已解压: " + outFile;
-        }
-        catch (Exception ex)
+            report("解压 " + entry);
+            ArchiveUtil.ExtractEntry(src, kind, entry, outFile);
+        });
+        if (outcome.Error != null)
         {
-            MessageBox.Show(this, ex.Message, "解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _status.Text = "解压失败: " + ex.Message;
+            MessageBox.Show(this, outcome.Error.Message, "解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "解压失败: " + outcome.Error.Message;
+            return;
         }
-        finally { Cursor = Cursors.Default; }
+        _status.Text = "已解压: " + outFile;
     }
 
     void ExtractAll()
@@ -438,22 +441,32 @@ public class ArchivePreviewForm : Form
         using var fbd = new FolderBrowserDialog { Description = "选择解压到的目录", UseDescriptionForTitle = true };
         if (fbd.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(fbd.SelectedPath)) return;
 
-        Cursor = Cursors.WaitCursor;
-        try
+        string src = _path;
+        ArchiveKind kind = _kind;
+        string dest = fbd.SelectedPath;
+        var options = new ExtractOptions();
+        int count = 0;
+
+        var outcome = ProgressDialog.Run(this, "正在解压", (report, token) =>
         {
-            int count = ArchiveUtil.ExtractAll(_path, _kind, fbd.SelectedPath);
-            string msg = count >= 0
-                ? "已解压 " + count + " 个文件到:\r\n" + fbd.SelectedPath
-                : "已解压全部条目到:\r\n" + fbd.SelectedPath;
-            MessageBox.Show(this, msg, "解压完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            _status.Text = msg.Replace("\r\n", " ");
-        }
-        catch (Exception ex)
+            options.Token = token;
+            options.Progress = (bytes, name) => report("已解压 " + SizeText(bytes) + " / " + name);
+            count = ArchiveUtil.ExtractAll(src, kind, dest, options);
+        });
+
+        if (outcome.Canceled) { _status.Text = "解压已取消，已解压 " + count + " 个文件"; return; }
+        if (outcome.Error != null)
         {
-            MessageBox.Show(this, ex.Message, "解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _status.Text = "解压失败: " + ex.Message;
+            MessageBox.Show(this, outcome.Error.Message, "解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "解压失败: " + outcome.Error.Message;
+            return;
         }
-        finally { Cursor = Cursors.Default; }
+
+        string msg = "已解压 " + count + " 个文件到:\r\n" + dest;
+        if (options.Skipped.Count > 0)
+            msg += "\r\n\r\n跳过 " + options.Skipped.Count + " 个条目：\r\n" + string.Join("\r\n", options.Skipped.GetRange(0, Math.Min(5, options.Skipped.Count)));
+        MessageBox.Show(this, msg, "解压完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        _status.Text = "已解压 " + count + " 个文件" + (options.Skipped.Count > 0 ? "，跳过 " + options.Skipped.Count : "") + "  →  " + dest;
     }
 
     // ---- 自绘（与主窗口深色主题一致）----

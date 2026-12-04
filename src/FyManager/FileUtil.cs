@@ -99,4 +99,64 @@ public static class FileUtil
         }
         catch { return false; }
     }
+
+    // 原子写：先写同目录临时文件，再 File.Replace 换入，避免中途失败留下半个文件
+    public static void WriteAllBytesAtomic(string path, byte[] data)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        string full = Path.GetFullPath(path);
+        string dir = Path.GetDirectoryName(full) ?? ".";
+        Directory.CreateDirectory(dir);
+        string tmp = Path.Combine(dir, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+        try
+        {
+            File.WriteAllBytes(tmp, data);
+            SwapInto(tmp, full);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) { try { File.Delete(tmp); } catch { } }
+        }
+    }
+
+    public static void WriteAllTextAtomic(string path, string text)
+    {
+        WriteAllBytesAtomic(path, new System.Text.UTF8Encoding(false).GetBytes(text ?? ""));
+    }
+
+    // 同目录内已有目标时走 File.Replace（保留原文件权限），否则直接 Move
+    /// <summary>把临时文件原子换入目标位置（供外部先写临时文件再提交）。</summary>
+    public static void CommitFile(string tmp, string target) => SwapInto(tmp, target);
+
+    static void SwapInto(string tmp, string target)
+    {
+        if (File.Exists(target))
+        {
+            try { File.Replace(tmp, target, null, ignoreMetadataErrors: true); return; }
+            catch (PlatformNotSupportedException) { }
+            catch (IOException) { }
+        }
+        File.Move(tmp, target, overwrite: true);
+    }
+
+    // 限量读取：最多读 maxBytes，truncated 表示文件比上限大。避免把超大文件整个读进内存
+    public static byte[] ReadAllBytesLimited(string path, long maxBytes, out bool truncated)
+    {
+        if (maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        long size = fs.Length;
+        truncated = size > maxBytes;
+        int take = (int)Math.Min(size, maxBytes);
+        byte[] buf = new byte[take];
+        int off = 0;
+        while (off < take)
+        {
+            int n = fs.Read(buf, off, take - off);
+            if (n <= 0) break;
+            off += n;
+        }
+        if (off == take) return buf;
+        Array.Resize(ref buf, off);
+        return buf;
+    }
 }

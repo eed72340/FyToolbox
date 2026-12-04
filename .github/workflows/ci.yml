@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-gui:
+    name: Windows / GUI + CLI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build solution
+        run: dotnet build FYManager.sln -c Release --nologo
+      - name: CLI smoke (create / extract round-trip)
+        shell: pwsh
+        run: |
+          $cli = "src/FyToolbox.Cli/bin/Release/net8.0/fytoolbox.exe"
+          if (-not (Test-Path $cli)) { throw "未找到 CLI 产物: $cli" }
+          & $cli help
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          "hello fy toolbox" | Set-Content -Encoding utf8 smoke/a.txt
+          & $cli archive create smoke.zip smoke
+          & $cli archive extract smoke.zip out
+          if (-not (Test-Path out/smoke/a.txt)) { throw "压缩包往返校验失败" }
+          & $cli info smoke.zip
+
+  linux-cli:
+    name: Linux / CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build CLI
+        run: dotnet build src/FyToolbox.Cli/FyToolbox.Cli.csproj -c Release --nologo
+      - name: CLI smoke
+        run: |
+          cli="src/FyToolbox.Cli/bin/Release/net8.0/fytoolbox"
+          "$cli" help
+          mkdir -p smoke && echo "hello fy toolbox" > smoke/a.txt
+          "$cli" archive create smoke.zip smoke
+          "$cli" archive extract smoke.zip out
+          test -f out/smoke/a.txt || { echo "压缩包往返校验失败"; exit 1; }
+          "$cli" info smoke.zip

@@ -14,7 +14,7 @@ namespace FyManager;
 
 static class CliProgram
 {
-    const string Version = "1.1.0";
+    static string Version => AppInfo.Version;
 
     static int Main(string[] args)
     {
@@ -383,11 +383,7 @@ static class CliProgram
                 }
             case "verify":
                 {
-                    Console.WriteLine(ApkSigningBlock.Verify(a[2]));
-                    try { Console.WriteLine(JarSigner.VerifyApk(a[2])); }
-                    catch (Exception ex) { Console.WriteLine("v1 校验: " + ex.Message); }
-                    if (ApkSignerCli.Ready) Console.WriteLine(ApkSignerCli.Verify(a[2]));
-                    else Console.WriteLine("apksigner: 未就绪（把 uber-apk-signer.jar 放入 tools 目录可启用）");
+                    Console.WriteLine(JarSigner.VerifyApk(a[2]));
                     return 0;
                 }
             case "sign":

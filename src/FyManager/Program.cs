@@ -6,7 +6,10 @@ static class Program
     static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        CrashLog.Install();
 
+#if DEBUG
+        // 开发期自检钩子，Release 构建里不存在，避免暴露到用户入口
         if (args.Length >= 3 && args[0] == "--arsc-test")
         {
             string msg;
@@ -20,6 +23,7 @@ static class Program
             File.WriteAllText(args[2], msg);
             return;
         }
+#endif
 
         string startDir = null;
         string startFile = null;

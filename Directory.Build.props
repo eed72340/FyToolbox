@@ -1,0 +1,16 @@
+<Project>
+
+  <!-- 全局构建元数据：版本号只在这里定义一次，所有项目与运行时都从这里取值 -->
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+    <Product>FY 工具箱</Product>
+    <Company>FyToolbox</Company>
+    <Authors>eed72340</Authors>
+    <Copyright>MIT License</Copyright>
+    <NeutralLanguage>zh-Hans</NeutralLanguage>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+</Project>

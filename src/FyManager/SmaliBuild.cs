@@ -95,7 +95,7 @@ public static class SmaliBuild
                 log("汇编 " + smaliDir + " → " + dexName + "（API " + api + "）");
                 string cp = ApkToolService.Jar + Path.PathSeparator + HelperJar;
                 int rc = ApkToolService.RunJavaClassPath(cp,
-                    "Smali2Dex \"" + smaliDir + "\" \"" + tmp + "\" " + api, projectDir, log, ct);
+                    new[] { "Smali2Dex", smaliDir, tmp, api.ToString() }, projectDir, log, ct);
                 if (rc != 0 || !File.Exists(tmp))
                 {
                     log("smali 汇编失败（" + dexName + "），退出码 " + rc);

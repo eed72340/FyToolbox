@@ -29,6 +29,13 @@ public static class ApkZipWriter
     public static byte[] Build(IReadOnlyList<ApkEntry> entries)
     {
         if (entries.Count > 65535) throw new Exception("条目数超过 65535，暂不支持（需要 ZIP64）");
+        foreach (var check in entries)
+        {
+            if (check.IsDir) continue;
+            // 单条目压缩后仍不能超过 4 GiB - 1（经典 ZIP 字段上限）
+            if (check.Data.LongLength >= uint.MaxValue)
+                throw new Exception("条目过大，超出 ZIP 单文件上限（需要 ZIP64）: " + check.Name);
+        }
 
         using var ms = new MemoryStream();
         var central = new List<(ApkEntry Entry, long Offset, uint Crc, uint CompSize, uint Size, ushort Method)>();

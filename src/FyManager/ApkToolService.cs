@@ -128,8 +128,14 @@ public static class ApkToolService
     }
 
     // 首次使用自动下载到 %LOCALAPPDATA%\FYManager\tools\apktool.jar
+    static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+
+    // 可选的固定指纹文件：存在时下载必须匹配，防止拿到被篡改/错误页的 jar
+    public static string JarHashFile => Path.Combine(ToolDir, "apktool.jar.sha256");
+
     public static async Task<bool> DownloadAsync(Action<string> log, CancellationToken ct)
     {
+        string tmp = ManagedJar + ".tmp";
         try
         {
             if (string.IsNullOrEmpty(Java))
@@ -139,22 +145,39 @@ public static class ApkToolService
             }
             Directory.CreateDirectory(ToolDir);
             log("开始下载 apktool " + Version + " …");
-            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-            using var resp = await http.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-            resp.EnsureSuccessStatusCode();
-            string tmp = ManagedJar + ".tmp";
-            await using (var fs = File.Create(tmp))
+            using (var resp = await Http.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
             {
+                resp.EnsureSuccessStatusCode();
+                await using var fs = File.Create(tmp);
                 await resp.Content.CopyToAsync(fs, ct);
             }
-            if (File.Exists(ManagedJar)) File.Delete(ManagedJar);
-            File.Move(tmp, ManagedJar);
+
+            var info = new FileInfo(tmp);
+            if (info.Length < 1024 * 1024)
+                throw new Exception("下载内容只有 " + info.Length + " 字节，疑似错误页或网络中断");
+            byte[] head = new byte[4];
+            using (var fs = File.OpenRead(tmp))
+            {
+                int n = fs.Read(head, 0, 4);
+                if (n < 4 || head[0] != 0x50 || head[1] != 0x4B)
+                    throw new Exception("下载内容不是有效的 jar（缺少 ZIP 头 PK）");
+            }
+
+            string actual = FileUtil.Sha256Hex(tmp);
+            string expected = File.Exists(JarHashFile) ? File.ReadAllText(JarHashFile).Trim() : "";
+            if (!string.IsNullOrEmpty(expected) && !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                throw new Exception("apktool.jar 校验失败，期望 " + expected + " 实际 " + actual + "，已丢弃下载内容");
+
+            FileUtil.CommitFile(tmp, ManagedJar);
             _jar = ManagedJar;
+            if (string.IsNullOrEmpty(expected)) File.WriteAllText(JarHashFile, actual);
             log("下载完成: " + ManagedJar + " (" + new FileInfo(ManagedJar).Length / 1024 + " KB)");
+            log("SHA-256: " + actual + (string.IsNullOrEmpty(expected) ? "（已记录，下次下载将校验）" : "（与记录一致）"));
             return true;
         }
         catch (Exception ex)
         {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             log("下载失败: " + ex.Message + "（可手动把 apktool.jar 放到 " + ToolDir + "）");
             return false;
         }
@@ -187,7 +210,11 @@ public static class ApkToolService
         }
 
         Directory.CreateDirectory(outDir);
-        string args = "d -f " + (decompileDex ? "" : "--no-src ") + "-o \"" + outDir + "\" \"" + apkPath + "\"";
+        var args = new List<string> { "d", "-f" };
+        if (!decompileDex) args.Add("--no-src");
+        args.Add("-o");
+        args.Add(outDir);
+        args.Add(apkPath);
         return RunJava(args, Path.GetDirectoryName(apkPath), log, ct);
     }
 
@@ -224,12 +251,14 @@ public static class ApkToolService
         string dir = Path.GetDirectoryName(outApk);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
+        var buildArgs = new List<string> { "b", projectDir, "-o", outApk };
+
         // 有些 APK 被资源压缩工具删掉了 attr 定义，aapt2 会报 “attribute X not found”。
         // 自动补桩后重试，最多 3 轮。
         for (int attempt = 0; attempt < 3; attempt++)
         {
             var buffer = new List<string>();
-            int rc = RunJava("b \"" + projectDir + "\" -o \"" + outApk + "\"", projectDir,
+            int rc = RunJava(buildArgs, projectDir,
                 line => { buffer.Add(line); log(line); }, ct);
             if (rc == 0) return 0;
             if (ct.IsCancellationRequested) return rc;
@@ -240,7 +269,7 @@ public static class ApkToolService
             StubAttrs(projectDir, missing, log);
         }
 
-        return RunJava("b \"" + projectDir + "\" -o \"" + outApk + "\"", projectDir, log, ct);
+        return RunJava(buildArgs, projectDir, log, ct);
     }
 
     static readonly Regex MissingAttrRe =
@@ -289,16 +318,25 @@ public static class ApkToolService
         if (!Ready) throw new Exception(Status + "。请先安装 Java，或点「下载工具」获取 apktool.jar。");
     }
 
-    static int RunJava(string args, string workDir, Action<string> log, CancellationToken ct)
-        => RunProcess(Java, "-jar \"" + Jar + "\" " + args, workDir, log, ct);
+    static int RunJava(IEnumerable<string> args, string workDir, Action<string> log, CancellationToken ct)
+    {
+        var full = new List<string> { "-jar", Jar };
+        full.AddRange(args);
+        return RunProcess(Java, full, workDir, log, ct);
+    }
 
     // 运行 java -cp（用于内置的 smali 汇编器等辅助 jar）
-    public static int RunJavaClassPath(string classPath, string args, string workDir, Action<string> log, CancellationToken ct)
-        => RunProcess(Java, "-cp \"" + classPath + "\" " + args, workDir, log, ct);
-
-    static int RunProcess(string exe, string argLine, string workDir, Action<string> log, CancellationToken ct)
+    public static int RunJavaClassPath(string classPath, IEnumerable<string> args, string workDir, Action<string> log, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(exe, argLine)
+        var full = new List<string> { "-cp", classPath };
+        full.AddRange(args);
+        return RunProcess(Java, full, workDir, log, ct);
+    }
+
+    static int RunProcess(string exe, IEnumerable<string> args, string workDir, Action<string> log, CancellationToken ct)
+    {
+        var list = args as IList<string> ?? args.ToList();
+        var psi = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -309,8 +347,11 @@ public static class ApkToolService
             WorkingDirectory = string.IsNullOrEmpty(workDir) || !Directory.Exists(workDir)
                 ? Environment.CurrentDirectory : workDir
         };
+        // 用 ArgumentList 传参：路径里的空格/引号/& 不会被 shell 解释
+        foreach (string a in list) psi.ArgumentList.Add(a);
+        string display = JoinForLog(list);
 
-        log("> " + Path.GetFileName(exe) + " " + argLine);
+        log("> " + Path.GetFileName(exe) + " " + display);
         using var p = new Process { StartInfo = psi };
         p.OutputDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) log(e.Data); };
         p.ErrorDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) log(e.Data); };
@@ -324,7 +365,7 @@ public static class ApkToolService
             // 启动进程失败时必须把完整命令与异常类型写出来：Message 为空时用 ToString，避免只看到“解码失败：”
             string detail = string.IsNullOrWhiteSpace(ex.Message) ? ex.ToString() : ex.Message;
             throw new Exception("无法启动进程（" + ex.GetType().Name + "）：" + detail
-                + "\r\n命令: " + exe + " " + argLine
+                + "\r\n命令: " + exe + " " + display
                 + "\r\n工作目录: " + psi.WorkingDirectory);
         }
 
@@ -344,4 +385,9 @@ public static class ApkToolService
         log("退出码: " + p.ExitCode);
         return p.ExitCode;
     }
+
+    // 仅用于日志回显：含空格或引号的参数加引号
+    static string JoinForLog(IEnumerable<string> args)
+        => string.Join(" ", args.Select(a => a.Length == 0 || a.Contains(' ') || a.Contains('"')
+            ? "\"" + a.Replace("\"", "\\\"") + "\"" : a));
 }

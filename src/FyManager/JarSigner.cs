@@ -1,28 +1,18 @@
-using System.Formats.Asn1;
 using System.IO.Compression;
-using System.Numerics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace FyManager;
 
-// 内置 APK 签名器：v1（JAR：MANIFEST.MF / CERT.SF / CERT.RSA）+ v2/v3（APK Signing Block）。
-// 不依赖 apksigner / keytool / JDK；重打包时保证 resources.arsc 4 字节对齐、.so 16 KB 对齐。
+// APK 签名入口：统一走 apksigner（uber-apk-signer），v1+v2+v3 由 apksig 生成。
+// v2/v3 摘要块规范非常严格（整条流连续 1 MiB 分块 + EOCD 偏移改写），自写实现装不上，
+// 因此这里不再保留自写签名器：找不到 apksigner 时明确报错，而不是产生不可安装的包。
 public static class JarSigner
 {
     const string ManifestName = "META-INF/MANIFEST.MF";
     const string SfName = "META-INF/CERT.SF";
     const string RsaName = "META-INF/CERT.RSA";
-    const string Pkcs7SignedData = "1.2.840.113549.1.7.2";
-    const string OidData = "1.2.840.113549.1.7.1";
-    const string OidSha256 = "2.16.840.1.101.3.4.2.1";
-    const string OidRsa = "1.2.840.113549.1.1.1";
-
-    public static string DefaultKeyPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FYManager", "signing.pfx");
-
-    const string DefaultKeyPassword = "fymanager";
 
     public sealed class SignResult
     {
@@ -32,28 +22,28 @@ public static class JarSigner
         public int EntryCount;
     }
 
+    // 供 UI 显示当前签名器状态
+    public static string SignerDescription =>
+        ApkSignerCli.Ready
+            ? "apksigner: " + ApkSignerCli.Jar
+            : "apksigner 未就绪（需要 JDK/JRE + tools\\uber-apk-signer.jar）";
+
     public static SignResult SignApk(string apkPath, string outPath)
     {
         if (!File.Exists(apkPath)) throw new Exception("APK 不存在: " + apkPath);
 
-        // 优先用 apksigner（v1+v2+v3 由 apksig 生成，兼容性最好）
-        if (ApkSignerCli.Ready)
-        {
-            var external = ApkSignerCli.Sign(apkPath, outPath, _ => { });
-            return new SignResult
-            {
-                OutputPath = external.OutputPath,
-                KeyPath = ApkSignerCli.Jar,
-                Thumbprint = external.Thumbprint,
-                EntryCount = 0
-            };
-        }
+        if (!ApkSignerCli.Ready)
+            throw new Exception("未找到 uber-apk-signer.jar 或 java.exe，无法生成可安装签名。\r\n" +
+                                "请安装 JDK/JRE，并把 uber-apk-signer.jar 放到程序目录的 tools 文件夹。");
 
-        // 没有 apksigner 时不再用自写 v2：手写摘要块与 apksig 有差异，装不上。
-#pragma warning disable CS0162
-        throw new Exception("未找到 uber-apk-signer.jar 或 java.exe，无法生成可安装签名。\r\n" +
-                            "请安装 JDK/JRE，并把 uber-apk-signer.jar 放到程序目录的 tools 文件夹。");
-#pragma warning restore CS0162
+        var external = ApkSignerCli.Sign(apkPath, outPath, _ => { });
+        return new SignResult
+        {
+            OutputPath = external.OutputPath,
+            KeyPath = ApkSignerCli.Jar,
+            Thumbprint = external.Thumbprint,
+            EntryCount = 0
+        };
     }
 
     static bool IsSignatureFile(string name)
@@ -78,120 +68,9 @@ public static class JarSigner
         return ms.ToArray();
     }
 
-    // 按 JAR 规范折行：每行不超过 70 字节，续行以空格开头
-    static void AppendHeader(StringBuilder sb, string name, string value)
-    {
-        string line = name + ": " + value;
-        int bytes = 0;
-        foreach (char ch in line)
-        {
-            int b = Encoding.UTF8.GetByteCount(ch.ToString());
-            if (bytes + b > 70)
-            {
-                sb.Append("\r\n ");
-                bytes = 1;
-            }
-            sb.Append(ch);
-            bytes += b;
-        }
-        sb.Append("\r\n");
-    }
-
-    // ---------------- 密钥 ----------------
-
-    static X509Certificate2 LoadOrCreateKey(out string keyPath)
-    {
-        keyPath = DefaultKeyPath;
-        try
-        {
-            if (File.Exists(keyPath))
-                return new X509Certificate2(keyPath, DefaultKeyPassword, X509KeyStorageFlags.Exportable);
-        }
-        catch { }
-
-        string dir = Path.GetDirectoryName(keyPath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-        using var rsa = RSA.Create(2048);
-        var req = new CertificateRequest(
-            "CN=FYManager Self-Signed APK, O=FYManager, C=CN",
-            rsa,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
-        req.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
-        req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
-
-        using var created = req.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddYears(20));
-        byte[] pfx = created.Export(X509ContentType.Pfx, DefaultKeyPassword);
-        File.WriteAllBytes(keyPath, pfx);
-        return new X509Certificate2(pfx, DefaultKeyPassword, X509KeyStorageFlags.Exportable);
-    }
-
-    // ---------------- PKCS#7 ----------------
-
-    static byte[] BuildPkcs7(byte[] content, X509Certificate2 cert, RSA rsa)
-    {
-        byte[] signature = rsa.SignData(content, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var serial = BigInteger.Parse("0" + cert.SerialNumber, System.Globalization.NumberStyles.HexNumber);
-
-        var w = new AsnWriter(AsnEncodingRules.DER);
-        w.PushSequence();                                           // ContentInfo
-        w.WriteObjectIdentifier(Pkcs7SignedData);
-        w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true));
-        {
-            w.PushSequence();                                       // SignedData
-            w.WriteInteger(1);
-
-            w.PushSetOf();                                          // digestAlgorithms
-            WriteAlgorithm(w, OidSha256);
-            w.PopSetOf();
-
-            w.PushSequence();                                       // encapContentInfo
-            w.WriteObjectIdentifier(OidData);
-            w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true));
-            w.WriteOctetString(content);
-            w.PopSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true));
-            w.PopSequence();
-
-            var certSetTag = new Asn1Tag(TagClass.ContextSpecific, 0, true);   // certificates [0]
-            w.PushSetOf(certSetTag);
-            w.WriteEncodedValue(cert.RawData);
-            w.PopSetOf(certSetTag);
-
-            w.PushSetOf();                                          // signerInfos
-            {
-                w.PushSequence();                                   // SignerInfo
-                w.WriteInteger(1);
-                w.PushSequence();                                   // issuerAndSerialNumber
-                w.WriteEncodedValue(cert.IssuerName.RawData);
-                w.WriteInteger(serial);
-                w.PopSequence();
-                WriteAlgorithm(w, OidSha256);
-                WriteAlgorithm(w, OidRsa);
-                w.WriteOctetString(signature);
-                w.PopSequence();
-            }
-            w.PopSetOf();
-            w.PopSequence();
-        }
-        w.PopSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true));
-        w.PopSequence();
-        return w.Encode();
-    }
-
-    static void WriteAlgorithm(AsnWriter w, string oid)
-    {
-        w.PushSequence();
-        w.WriteObjectIdentifier(oid);
-        w.WriteNull();
-        w.PopSequence();
-    }
-
     // ---------------- 校验 ----------------
 
-    // 完整校验：v1（JAR）+ v2/v3（APK Signing Block）
+    // 完整校验：有 apksigner 用它（可验 v1/v2/v3），否则只做 v1 校验并说明限制
     public static string VerifyApk(string apkPath)
     {
         if (ApkSignerCli.Ready)
@@ -201,11 +80,7 @@ public static class JarSigner
         try { v1 = VerifyV1(apkPath); }
         catch (Exception ex) { v1 = "v1 校验: " + ex.Message; }
 
-        string v23;
-        try { v23 = ApkSigningBlock.Verify(apkPath); }
-        catch (Exception ex) { v23 = "v2/v3 校验: " + ex.Message; }
-
-        return v1 + "\r\n" + v23;
+        return v1 + "\r\nv2/v3 校验: 需要 apksigner（JDK/JRE + tools\\uber-apk-signer.jar），当前未就绪";
     }
 
     public static string VerifyV1(string apkPath)

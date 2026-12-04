@@ -8,7 +8,6 @@
     <AssemblyName>fytoolbox</AssemblyName>
     <RootNamespace>FyManager</RootNamespace>
     <Product>FY 工具箱 CLI</Product>
-    <Version>1.1.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
@@ -19,7 +18,7 @@
   <ItemGroup>
     <Compile Include="..\FyManager\ArchiveUtil.cs" Link="Shared\ArchiveUtil.cs" />
     <Compile Include="..\FyManager\ApkSignerCli.cs" Link="Shared\ApkSignerCli.cs" />
-    <Compile Include="..\FyManager\ApkSigningBlock.cs" Link="Shared\ApkSigningBlock.cs" />
+    <Compile Include="..\FyManager\AppInfo.cs" Link="Shared\AppInfo.cs" />
     <Compile Include="..\FyManager\ApkToolService.cs" Link="Shared\ApkToolService.cs" />
     <Compile Include="..\FyManager\ApkZipWriter.cs" Link="Shared\ApkZipWriter.cs" />
     <Compile Include="..\FyManager\ArscEditor.cs" Link="Shared\ArscEditor.cs" />

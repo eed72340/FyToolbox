@@ -140,7 +140,7 @@ public class ApkStudioForm : Form
         _status = new Label
         {
             Dock = DockStyle.Fill,
-            Text = "内置签名器: " + JarSigner.DefaultKeyPath,
+            Text = JarSigner.SignerDescription,
             ForeColor = UiKit.TextDim,
             BackColor = UiKit.BgDark,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -243,7 +243,7 @@ public class ApkStudioForm : Form
                 n++;
             }
             _list.EndUpdate();
-            _status.Text = n + " 个条目    —    工作目录: " + _workBox.Text + "    —    内置签名器: " + JarSigner.DefaultKeyPath;
+            _status.Text = n + " 个条目    —    工作目录: " + _workBox.Text + "    —    " + JarSigner.SignerDescription;
         }
         catch (Exception ex)
         {

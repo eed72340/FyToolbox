@@ -17,22 +17,32 @@ public class HexFile
         FilePath = path;
     }
 
+    // 十六进制视图的载入上限：超过这个大小改为只读前 256 MiB，避免直接把内存打满
+    public const long MaxLoadBytes = 256L * 1024 * 1024;
+
+    public bool Truncated { get; private set; }
+
     public static HexFile Load(string path)
     {
-        byte[] data = File.ReadAllBytes(path);
-        var hex = new HexFile(data, path);
-        try
+        byte[] data = FileUtil.ReadAllBytesLimited(path, MaxLoadBytes, out bool truncated);
+        var hex = new HexFile(data, path) { Truncated = truncated };
+        if (truncated) hex.Sha256 = "(文件超过 " + (MaxLoadBytes / (1024 * 1024)) + " MiB，未计算完整哈希)";
+        if (!truncated)
         {
-            using var sha = SHA256.Create();
-            hex.Sha256 = Convert.ToHexString(sha.ComputeHash(data)).ToLowerInvariant();
+            try
+            {
+                using var sha = SHA256.Create();
+                hex.Sha256 = Convert.ToHexString(sha.ComputeHash(data)).ToLowerInvariant();
+            }
+            catch { }
         }
-        catch { }
         return hex;
     }
 
     public void Save(string path)
     {
-        File.WriteAllBytes(path, _data);
+        if (Truncated) throw new Exception("文件超过 " + (MaxLoadBytes / (1024 * 1024)) + " MiB，已在载入时截断，不能覆盖保存，请用“另存为”");
+        FileUtil.WriteAllBytesAtomic(path, _data);
     }
 
     public byte[] ToArray() => _data;

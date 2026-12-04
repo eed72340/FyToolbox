@@ -78,7 +78,7 @@ public class FileEditorForm : Form
             FlatStyle = FlatStyle.Flat,
             Margin = new Padding(0, 3, 6, 3)
         };
-        _encoding.Items.AddRange(new object[] { "自动检测", "UTF-8", "UTF-8 BOM", "UTF-16LE", "UTF-16BE", "ASCII" });
+        _encoding.Items.AddRange(new object[] { "自动检测", "UTF-8", "UTF-8 BOM", "UTF-16LE", "UTF-16BE", "ASCII", "GB18030" });
         _encoding.SelectedIndex = 0;
 
         bar.Controls.Add(UiKit.MakeButton("保存", (_, _) => Save(false)), 0, 0);
@@ -254,6 +254,8 @@ public class FileEditorForm : Form
         LoadFile();
     }
 
+    bool _truncated;
+
     bool IsDirty => _textDirty || _hexDirty;
 
     void LoadFile()
@@ -262,12 +264,8 @@ public class FileEditorForm : Form
         {
             var fi = new FileInfo(_path);
             if (!fi.Exists) throw new Exception("文件不存在");
-            if (fi.Length > 128 * 1024 * 1024)
-            {
-                UiKit.Warn(this, "文件超过 128 MB，编辑器只加载前 128 MB。大文件请使用「二进制逐行解析」。");
-            }
 
-            byte[] data = File.ReadAllBytes(_path);
+            byte[] data = FileUtil.ReadAllBytesLimited(_path, MaxEditBytes, out _truncated);
             _hexData = data;
             _hexDirty = false;
 
@@ -285,6 +283,10 @@ public class FileEditorForm : Form
             _writeOffset.Text = "0";
             RenderHex(0);
             UpdateStatus();
+
+            if (_truncated)
+                UiKit.Warn(this, "文件 " + fi.Length + " 字节，超过编辑器上限 128 MB，仅加载前 128 MB；" +
+                    "直接保存会丢失剩余内容，因此保存将改为「另存为」。");
         }
         catch (Exception ex)
         {
@@ -292,6 +294,8 @@ public class FileEditorForm : Form
             Close();
         }
     }
+
+    const long MaxEditBytes = 128L * 1024 * 1024;
 
     static (string Text, int EncIndex) Decode(byte[] data)
     {
@@ -301,7 +305,30 @@ public class FileEditorForm : Form
             return (Encoding.Unicode.GetString(data, 2, data.Length - 2), 3);
         if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
             return (Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2), 4);
-        return (Encoding.UTF8.GetString(data), 1);
+        if (IsValidUtf8(data))
+            return (Encoding.UTF8.GetString(data), 1);
+        // 非 UTF-8：中文环境按 GB18030 兜底，避免 GBK 文本显示为乱码
+        return (Gb18030().GetString(data), 6);
+    }
+
+    static bool IsValidUtf8(byte[] data)
+    {
+        try
+        {
+            new UTF8Encoding(false, true).GetCharCount(data);
+            return true;
+        }
+        catch (DecoderFallbackException) { return false; }
+    }
+
+    static Encoding Gb18030()
+    {
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(54936);
+        }
+        catch (Exception) { return Encoding.UTF8; }
     }
 
     void RenderHex(long offset)
@@ -384,6 +411,13 @@ public class FileEditorForm : Form
     void Save(bool saveAs)
     {
         string target = _path;
+        if (_truncated && !saveAs)
+        {
+            var warn = MessageBox.Show(this, "当前文件只加载了前 128 MB，直接保存会丢失剩余内容。\r\n是否改为另存为？",
+                "编辑器", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (warn != DialogResult.Yes) return;
+            saveAs = true;
+        }
         if (saveAs)
         {
             using var sfd = new SaveFileDialog { Title = "另存为", FileName = Path.GetFileName(_path), Filter = "所有文件 (*.*)|*.*" };
@@ -396,7 +430,7 @@ public class FileEditorForm : Form
             bool saveHex = _tabs.SelectedIndex == 1 || (_hexDirty && !_textDirty);
             if (saveHex)
             {
-                File.WriteAllBytes(target, _hexData ?? Array.Empty<byte>());
+                FileUtil.WriteAllBytesAtomic(target, _hexData ?? Array.Empty<byte>());
                 _hexDirty = false;
             }
             else
@@ -407,12 +441,18 @@ public class FileEditorForm : Form
                     3 => (new UnicodeEncoding(false, false), false),
                     4 => (new UnicodeEncoding(true, false), false),
                     5 => (Encoding.ASCII, false),
+                    6 => (Gb18030(), false),
                     _ => (new UTF8Encoding(false), false)
                 };
                 byte[] body = enc.GetBytes(_text.Text);
-                using var fs = File.Create(target);
-                if (bom) fs.Write(new byte[] { 0xEF, 0xBB, 0xBF }, 0, 3);
-                fs.Write(body, 0, body.Length);
+                if (bom)
+                {
+                    byte[] withBom = new byte[body.Length + 3];
+                    withBom[0] = 0xEF; withBom[1] = 0xBB; withBom[2] = 0xBF;
+                    Buffer.BlockCopy(body, 0, withBom, 3, body.Length);
+                    body = withBom;
+                }
+                FileUtil.WriteAllBytesAtomic(target, body);
                 _textDirty = false;
             }
 

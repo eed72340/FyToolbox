@@ -41,8 +41,7 @@ public static class ApkSignerCli
         Directory.CreateDirectory(tmp);
         try
         {
-            var psi = new ProcessStartInfo(ApkToolService.Java,
-                "-jar \"" + Jar + "\" --apks \"" + apkPath + "\" --out \"" + tmp + "\"")
+            var psi = new ProcessStartInfo(ApkToolService.Java)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -52,6 +51,12 @@ public static class ApkSignerCli
                 StandardErrorEncoding = Encoding.UTF8,
                 WorkingDirectory = tmp
             };
+            psi.ArgumentList.Add("-jar");
+            psi.ArgumentList.Add(Jar);
+            psi.ArgumentList.Add("--apks");
+            psi.ArgumentList.Add(apkPath);
+            psi.ArgumentList.Add("--out");
+            psi.ArgumentList.Add(tmp);
             log("> java -jar uber-apk-signer.jar --apks \"" + Path.GetFileName(apkPath) + "\" --out <tmp>");
             using var p = new Process { StartInfo = psi };
             var sb = new StringBuilder();
@@ -69,7 +74,9 @@ public static class ApkSignerCli
 
             string outDir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
-            File.Copy(signed, outPath, true);
+            string staged = outPath + ".signing";
+            File.Copy(signed, staged, true);
+            FileUtil.CommitFile(staged, outPath);
 
             string thumb = "";
             foreach (string line in sb.ToString().Split('\n'))
@@ -91,7 +98,7 @@ public static class ApkSignerCli
     // 只验证：返回 apksigner 的结论摘要
     public static string Verify(string apkPath)
     {
-        var psi = new ProcessStartInfo(ApkToolService.Java, "-jar \"" + Jar + "\" -y --apks \"" + apkPath + "\"")
+        var psi = new ProcessStartInfo(ApkToolService.Java)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -100,6 +107,11 @@ public static class ApkSignerCli
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        psi.ArgumentList.Add("-jar");
+        psi.ArgumentList.Add(Jar);
+        psi.ArgumentList.Add("-y");
+        psi.ArgumentList.Add("--apks");
+        psi.ArgumentList.Add(apkPath);
         using var p = new Process { StartInfo = psi };
         var sb = new StringBuilder();
         p.OutputDataReceived += (_, e) => { if (e.Data != null) sb.AppendLine(e.Data); };

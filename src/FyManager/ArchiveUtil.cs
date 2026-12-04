@@ -434,30 +434,38 @@ public static class ArchiveUtil
     {
         string dir = Path.GetDirectoryName(outFile);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        byte[] data = ReadEntry(path, kind, entryName, int.MaxValue);
-        File.WriteAllBytes(outFile, data);
+        // 单条目上限 1 GiB：ReadEntry 返回 byte[]，无限制的大条目会直接把内存吃满
+        const int MaxSingleEntryBytes = 1024 * 1024 * 1024;
+        byte[] data = ReadEntry(path, kind, entryName, MaxSingleEntryBytes);
+        FileUtil.WriteAllBytesAtomic(outFile, data);
     }
 
     public static int ExtractAll(string path, ArchiveKind kind, string destDir)
+        => ExtractAll(path, kind, destDir, new ExtractOptions());
+
+    // 带取消、进度与资源上限的批量解压。options 同时收集被跳过的坏条目。
+    public static int ExtractAll(string path, ArchiveKind kind, string destDir, ExtractOptions options)
     {
+        if (options == null) throw new ArgumentNullException(nameof(options));
         Directory.CreateDirectory(destDir);
+        options.ThrowIfAborted();
         switch (kind)
         {
             case ArchiveKind.Zip:
-                try { return ExtractZip(path, destDir); }
-                catch
+                try { return ExtractZip(path, destDir, options); }
+                catch (Exception e1) when (!ExtractFailure.IsFatal(e1))
                 {
-                    try { return ExtractSharpArchive(path, destDir); }
-                    catch { return ExtractViaTar(path, destDir); }
+                    try { return ExtractSharpArchive(path, destDir, options); }
+                    catch (Exception e2) when (!ExtractFailure.IsFatal(e2)) { return ExtractViaTar(path, destDir); }
                 }
 
             case ArchiveKind.Tar:
             case ArchiveKind.TarGz:
                 try { return ExtractTar(path, kind == ArchiveKind.TarGz, destDir); }
-                catch
+                catch (Exception e1) when (!ExtractFailure.IsFatal(e1))
                 {
-                    try { return ExtractSharpReader(path, destDir); }
-                    catch { return ExtractViaTar(path, destDir); }
+                    try { return ExtractSharpReader(path, destDir, options); }
+                    catch (Exception e2) when (!ExtractFailure.IsFatal(e2)) { return ExtractViaTar(path, destDir); }
                 }
 
             case ArchiveKind.GZip:
@@ -473,8 +481,8 @@ public static class ArchiveUtil
                 return ExtractPak(path, destDir);
 
             case ArchiveKind.SevenZip:
-                try { return ExtractSharpArchive(path, destDir); }
-                catch { return ExtractViaTar(path, destDir); }
+                try { return ExtractSharpArchive(path, destDir, options); }
+                catch (Exception e1) when (!ExtractFailure.IsFatal(e1)) { return ExtractViaTar(path, destDir); }
 
             case ArchiveKind.Rar:
             case ArchiveKind.Arc:
@@ -484,8 +492,8 @@ public static class ArchiveUtil
             case ArchiveKind.TarBz2:
             case ArchiveKind.TarZst:
             case ArchiveKind.TarLz:
-                try { return ExtractSharpReader(path, destDir); }
-                catch (Exception e1) { return ExtractViaTarOrThrow(path, destDir, kind, e1); }
+                try { return ExtractSharpReader(path, destDir, options); }
+                catch (Exception e1) when (!ExtractFailure.IsFatal(e1)) { return ExtractViaTarOrThrow(path, destDir, kind, e1); }
 
             case ArchiveKind.Xz:
             case ArchiveKind.BZip2:
@@ -493,8 +501,8 @@ public static class ArchiveUtil
             case ArchiveKind.LZip:
             case ArchiveKind.Lzma:
             case ArchiveKind.Lzw:
-                try { return ExtractSharpReader(path, destDir); }
-                catch { return ExtractSingleStream(path, kind, destDir); }
+                try { return ExtractSharpReader(path, destDir, options); }
+                catch (Exception e1) when (!ExtractFailure.IsFatal(e1)) { return ExtractSingleStream(path, kind, destDir); }
 
             case ArchiveKind.LibArchive:
                 return ExtractViaTar(path, destDir);
@@ -543,24 +551,39 @@ public static class ArchiveUtil
         return ReadLimited(s, maxBytes);
     }
 
-    static int ExtractZip(string path, string destDir)
+    static int ExtractZip(string path, string destDir, ExtractOptions options)
     {
-        int count = 0;
         using var fs = File.OpenRead(path);
         using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
         foreach (var e in zip.Entries)
         {
-            string target = SafeCombine(destDir, e.FullName);
-            if (e.FullName.EndsWith("/", StringComparison.Ordinal) || e.Name.Length == 0)
+            options.ThrowIfAborted();
+            string name = e.FullName;
+            if (name.EndsWith("/", StringComparison.Ordinal) || e.Name.Length == 0)
             {
-                Directory.CreateDirectory(target);
+                try { Directory.CreateDirectory(SafeCombine(destDir, name)); }
+                catch (Exception ex) when (ex is IOException || ex is ArgumentException) { options.Skip(name, ex.Message); }
                 continue;
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
-            e.ExtractToFile(target, true);
-            count++;
+            string target;
+            try { target = SafeCombine(destDir, name); }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException) { options.Skip(name, ex.Message); continue; }
+
+            long declared = 0;
+            try { declared = e.Length; } catch { }
+            options.GuardEntry(name, declared);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
+                using var s = e.Open();
+                CopyLimited(s, target, options);
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is NotSupportedException)
+            {
+                options.Skip(name, ex.Message);
+            }
         }
-        return count;
+        return options.Entries;
     }
 
     static List<ArchiveEntryInfo> ListTar(string path, bool gzip)
@@ -700,21 +723,30 @@ public static class ArchiveUtil
         return ReadLimited(s, maxBytes);
     }
 
-    static int ExtractSharpArchive(string path, string destDir)
+    static int ExtractSharpArchive(string path, string destDir, ExtractOptions options)
     {
-        int count = 0;
         using var archive = ArchiveFactory.OpenArchive(path);
         foreach (var e in archive.Entries)
         {
-            string target = SafeCombine(destDir, e.Key);
+            options.ThrowIfAborted();
+            string name = e.Key;
+            string target;
+            try { target = SafeCombine(destDir, name); }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException) { options.Skip(name, ex.Message); continue; }
             if (e.IsDirectory) { Directory.CreateDirectory(target); continue; }
-            Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
-            using var s = e.OpenEntryStream();
-            using var dst = File.Create(target);
-            s.CopyTo(dst);
-            count++;
+            options.GuardEntry(name, 0);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
+                using var s = e.OpenEntryStream();
+                CopyLimited(s, target, options);
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is NotSupportedException || ex is SharpCompress.Common.ArchiveException)
+            {
+                options.Skip(name, ex.Message);
+            }
         }
-        return count;
+        return options.Entries;
     }
 
     // ---------------- SharpCompress：流式（RAR / ARC / ARJ / ACE / 压缩 TAR） ----------------
@@ -773,24 +805,34 @@ public static class ArchiveUtil
         throw new Exception("找不到条目: " + entryName);
     }
 
-    static int ExtractSharpReader(string path, string destDir)
+    static int ExtractSharpReader(string path, string destDir, ExtractOptions options)
     {
-        int count = 0;
         using var fs = File.OpenRead(path);
         using var reader = ReaderFactory.OpenReader(fs, new ReaderOptions { LeaveStreamOpen = true });
         while (reader.MoveToNextEntry())
         {
+            options.ThrowIfAborted();
             var e = reader.Entry;
-            string name = ResolveReaderName(path, e.Key, count);
-            string target = SafeCombine(destDir, name);
+            string name = ResolveReaderName(path, e.Key, options.Entries);
+            string target;
+            try { target = SafeCombine(destDir, name); }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException) { options.Skip(name, ex.Message); continue; }
             if (e.IsDirectory) { Directory.CreateDirectory(target); continue; }
-            Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
-            using var s = reader.OpenEntryStream();
-            using var dst = File.Create(target);
-            s.CopyTo(dst);
-            count++;
+            long declared = 0;
+            try { declared = e.Size; } catch { }
+            options.GuardEntry(name, declared);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destDir);
+                using var s = reader.OpenEntryStream();
+                CopyLimited(s, target, options);
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is NotSupportedException || ex is SharpCompress.Common.ArchiveException)
+            {
+                options.Skip(name, ex.Message);
+            }
         }
-        return count;
+        return options.Entries;
     }
 
     static string ReaderLabel(ArchiveKind kind) => kind switch
@@ -1293,14 +1335,120 @@ public static class ArchiveUtil
         string.Equals(NormalizeName(a), NormalizeName(b), StringComparison.Ordinal);
 
     // 防 Zip-Slip：解包目标必须位于指定目录内
+    // 防 Zip-Slip：解包目标必须位于指定目录内；对 Windows 保留名与超长路径做消毒
     static string SafeCombine(string root, string entryName)
     {
-        string rel = (entryName ?? "").Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+        string rel = SanitizeEntryName(entryName);
         string full = Path.GetFullPath(Path.Combine(root, rel));
         string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(full.TrimEnd(Path.DirectorySeparatorChar), rootFull.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
             throw new IOException("压缩包内存在越界路径: " + entryName);
+        if (OperatingSystem.IsWindows() && full.Length >= 240 && !full.StartsWith(@"\\?\", StringComparison.Ordinal))
+            full = @"\\?\" + full;
         return full;
     }
+
+    // 清洗条目名：去掉盘符/前导分隔符、非法字符、Windows 设备保留名项
+    static string SanitizeEntryName(string entryName)
+    {
+        string name = (entryName ?? "").Replace('\\', '/').TrimStart('/');
+        if (name.Length > 1 && name[1] == ':') name = name[2..].TrimStart('/');
+        var parts = name.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var invalid = Path.GetInvalidFileNameChars();
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i];
+            if (p == "." || p == "..") { parts[i] = "_"; continue; }
+            foreach (char c in invalid) p = p.Replace(c, '_');
+            string stem = p.Split('.')[0].ToUpperInvariant();
+            if (ReservedNames.Contains(stem)) p = "_" + p;
+            parts[i] = p;
+        }
+        return string.Join(Path.DirectorySeparatorChar, parts);
+    }
+
+    static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9",
+        "LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"
+    };
+
+    // 带上限的流式落盘：超限即抛 ExtractionLimitException，取消即抛 OperationCanceledException
+    static void CopyLimited(Stream source, string target, ExtractOptions options)
+    {
+        byte[] buffer = new byte[81920];
+        using var dst = File.Create(target);
+        int n;
+        while ((n = source.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            options.ThrowIfAborted();
+            options.AddBytes(target, n);
+            dst.Write(buffer, 0, n);
+        }
+        options.Entries++;
+    }
+}
+
+/// <summary>解压策略：并发上限、取消与进度回调；坏条目记录在 Skipped 中而不中断整包。</summary>
+public sealed class ExtractOptions
+{
+    /// <summary>解压总字节上限，默认 8 GiB，超过视为压缩炸弹。</summary>
+    public long MaxTotalBytes = 8L * 1024 * 1024 * 1024;
+    /// <summary>单个条目字节上限，默认 4 GiB。</summary>
+    public long MaxEntryBytes = 4L * 1024 * 1024 * 1024;
+    /// <summary>条目总数上限，默认 20 万。</summary>
+    public int MaxEntries = 200_000;
+    public CancellationToken Token = CancellationToken.None;
+    /// <summary>进度回调：已解压字节数 + 当前条目名。</summary>
+    public Action<long, string> Progress;
+
+    internal long Bytes;
+    internal int Entries;
+    long _lastReport;
+
+    /// <summary>被跳过（越界路径、损坏条目等）的条目清单，格式「条目名 -> 原因」。</summary>
+    public List<string> Skipped { get; } = new();
+
+    internal void ThrowIfAborted()
+    {
+        Token.ThrowIfCancellationRequested();
+    }
+
+    internal void GuardEntry(string name, long declaredBytes)
+    {
+        ThrowIfAborted();
+        if (Entries >= MaxEntries)
+            throw new ExtractionLimitException("条目数超过上限 " + MaxEntries + "（疑似压缩炸弹），已中止解压");
+        if (declaredBytes > 0 && declaredBytes > MaxEntryBytes)
+            throw new ExtractionLimitException("条目 " + name + " 声明大小 " + declaredBytes + " 字节，超过单条目上限 " + MaxEntryBytes + "，已中止解压");
+    }
+
+    internal void AddBytes(string name, int n)
+    {
+        Bytes += n;
+        if (Bytes > MaxTotalBytes)
+            throw new ExtractionLimitException("解压总量超过上限 " + MaxTotalBytes + " 字节（疑似压缩炸弹），已中止解压");
+        if (Progress != null && Bytes - _lastReport >= 4L * 1024 * 1024)
+        {
+            _lastReport = Bytes;
+            Progress(Bytes, name);
+        }
+    }
+
+    internal void Skip(string name, string reason)
+    {
+        if (Skipped.Count < 200) Skipped.Add(name + " -> " + reason);
+    }
+}
+
+/// <summary>解压触发资源上限时抛出，用于和普通损坏错误区分（不降级到备用解压器）。</summary>
+public sealed class ExtractionLimitException : Exception
+{
+    public ExtractionLimitException(string message) : base(message) { }
+}
+
+internal static class ExtractFailure
+{
+    public static bool IsFatal(Exception e) => e is OperationCanceledException || e is ExtractionLimitException;
 }

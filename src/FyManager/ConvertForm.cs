@@ -376,13 +376,16 @@ public class ConvertForm : Form
     static void ConvertContainer(string key, string src, string outPath)
     {
         string temp = Path.Combine(Path.GetTempPath(), "fymanager-conv-" + Guid.NewGuid().ToString("N"));
+        // 先写 staging 再原子换入，失败不会留下半个归档文件
+        string staging = outPath + ".building-" + Guid.NewGuid().ToString("N").Substring(0, 8);
         Directory.CreateDirectory(temp);
         try
         {
             bool isArchive = ArchiveUtil.TryDetect(src, out var kind) && kind != ArchiveKind.None;
             if (isArchive)
             {
-                ArchiveUtil.ExtractAll(src, kind, temp);
+                var options = new ExtractOptions();
+                ArchiveUtil.ExtractAll(src, kind, temp, options);
             }
             else
             {
@@ -391,31 +394,32 @@ public class ConvertForm : Form
 
             if (key == "zip")
             {
-                if (File.Exists(outPath)) File.Delete(outPath);
-                ZipFile.CreateFromDirectory(temp, outPath, CompressionLevel.Optimal, false);
+                ZipFile.CreateFromDirectory(temp, staging, CompressionLevel.Optimal, false);
             }
             else if (key == "tar")
             {
-                if (File.Exists(outPath)) File.Delete(outPath);
-                System.Formats.Tar.TarFile.CreateFromDirectory(temp, outPath, false);
+                System.Formats.Tar.TarFile.CreateFromDirectory(temp, staging, false);
             }
             else
             {
-                string tarPath = outPath + ".tmp.tar";
+                string tarPath = staging + ".tar";
                 try
                 {
                     System.Formats.Tar.TarFile.CreateFromDirectory(temp, tarPath, false);
                     using var inFs = File.OpenRead(tarPath);
-                    using var outFs = File.Create(outPath);
+                    using var outFs = File.Create(staging);
                     using var gz = new GZipStream(outFs, CompressionLevel.Optimal);
                     inFs.CopyTo(gz);
                 }
                 finally { try { File.Delete(tarPath); } catch { } }
             }
+
+            FileUtil.CommitFile(staging, outPath);
         }
         finally
         {
             try { Directory.Delete(temp, true); } catch { }
+            try { if (File.Exists(staging)) File.Delete(staging); } catch { }
         }
     }
 

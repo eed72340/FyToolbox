@@ -10,7 +10,6 @@
     <RootNamespace>FyManager</RootNamespace>
     <Product>FY 工具箱</Product>
     <AssemblyTitle>FY 工具箱</AssemblyTitle>
-    <Version>1.1.0</Version>
     <Description>Windows 桌面文件管理器与 APK 逆向工坊</Description>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
@@ -22,6 +21,7 @@
   <ItemGroup>
     <!-- 纯托管压缩库：7z/RAR/XZ/ZSTD/BZ2/LZIP/ARC/ARJ/ACE 等，避免依赖系统外部解压工具 -->
     <PackageReference Include="SharpCompress" Version="0.50.8" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>
 
 </Project>
