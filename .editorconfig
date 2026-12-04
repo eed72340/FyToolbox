@@ -24,7 +24,9 @@ dotnet_style_qualification_for_property = false:suggestion
 dotnet_style_qualification_for_method = false:suggestion
 
 # 只保留高信号的分析器规则，避免历史代码一次性刷出上千条噪音
-dotnet_diagnostic.CA2000.severity = warning
+# CA2000：主窗体以 form.Show(owner) 打开的都是无模式工具窗口，关闭时由 WinForms 释放，
+# 静态分析无法跟踪这条路径，按建议级保留提示即可
+dotnet_diagnostic.CA2000.severity = suggestion
 dotnet_diagnostic.CA2016.severity = warning
 dotnet_diagnostic.CA2200.severity = warning
 dotnet_diagnostic.CA2213.severity = suggestion
